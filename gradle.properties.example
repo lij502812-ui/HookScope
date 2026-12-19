@@ -1,0 +1,12 @@
+org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8
+org.gradle.parallel=true
+org.gradle.configuration-cache=false
+android.useAndroidX=true
+android.nonTransitiveRClass=true
+kotlin.code.style=official
+
+# Release 签名（本地 keystore，请复制本文件为 gradle.properties 后填写）
+RELEASE_STORE_FILE=keystore/my_key
+RELEASE_STORE_PASSWORD=你的密钥库密码
+RELEASE_KEY_ALIAS=key0
+RELEASE_KEY_PASSWORD=你的密钥密码

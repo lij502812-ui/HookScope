@@ -1,0 +1,22 @@
+# Android Gradle build & local caches
+.gradle/
+.kotlin/
+build/
+app/build/
+build/
+*.iml
+.idea/
+captures/
+.cxx/
+*.apk
+*.apk.*
+*.dex
+*.class
+
+# 本地配置与签名密钥（含密码，切勿提交）
+local.properties
+gradle.properties
+/app/keystore/
+*.jks
+*.keystore
+*.p12
