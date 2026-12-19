@@ -150,11 +150,10 @@ fun HookScopeApp(vm: MainViewModel) {
         is UiState.Ready -> {
             val snap = s.snapshot
             val route = backStack.lastOrNull() ?: ROUTE_TABS
-            // 返回列表时列表位置保持不变，同时顶栏/底栏/搜索条恢复展开（控制器跨路由存活，
-            // 不清的话从详情回来会带着详情前的收起分数值）
+            // 返回列表：列表位置与顶栏/底栏/搜索条的收起状态都保持不变（控制器跨路由存活）。
+            // 不 reset —— 从详情出来后应维持进去之前的收起状态。
             val goBack: () -> Unit = {
                 if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex)
-                scrollCollapse.reset()
             }
             // 切换 tab：回到选中页顶部，并把顶栏/底栏/搜索条恢复展开
             val onTab: (Int) -> Unit = { target ->
@@ -165,17 +164,11 @@ fun HookScopeApp(vm: MainViewModel) {
             }
             val openApp: (String) -> Unit = { pkg ->
                 val target = ROUTE_APP + pkg
-                if (backStack.lastOrNull() != target) {
-                    backStack.add(target)
-                    scrollCollapse.reset()
-                }
+                if (backStack.lastOrNull() != target) backStack.add(target)
             }
             val openModule: (String) -> Unit = { pkg ->
                 val target = ROUTE_MODULE + pkg
-                if (backStack.lastOrNull() != target) {
-                    backStack.add(target)
-                    scrollCollapse.reset()
-                }
+                if (backStack.lastOrNull() != target) backStack.add(target)
             }
 
             stateHolder.SaveableStateProvider(route) {
