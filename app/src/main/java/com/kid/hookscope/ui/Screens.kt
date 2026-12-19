@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -153,7 +154,12 @@ private fun scopeLabel(snap: Snapshot, pkg: String): String =
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AppsScreen(snap: Snapshot, onOpenApp: (String) -> Unit) {
+fun AppsScreen(
+    snap: Snapshot,
+    onOpenApp: (String) -> Unit,
+    collapse: ScrollCollapseController,
+    tab: Int,
+) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableIntStateOf(0) }
 
@@ -193,18 +199,24 @@ fun AppsScreen(snap: Snapshot, onOpenApp: (String) -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        SearchField(query, { query = it }, "搜索应用名或包名")
-        FilterRow {
-            FilterChip(selected = filter == 0, onClick = { filter = 0 }, label = { Text("已hook (${snap.hookedAppCount})") })
-            FilterChip(selected = filter == 1, onClick = { filter = 1 }, label = { Text("全部应用") })
-            FilterChip(selected = filter == 2, onClick = { filter = 2 }, label = { Text("系统框架") })
-            FilterChip(selected = filter == 3, onClick = { filter = 3 }, label = { Text("未hook (${recommendedPkgs.size})") })
+    val listState = rememberLazyListState()
+    Column(Modifier.fillMaxSize().nestedScroll(collapse.nestedScrollConnection())) {
+        // 下滑时搜索框与筛选条一起收起，上滑出现
+        CollapsibleHeader(collapse) {
+            SearchField(query, { query = it }, "搜索应用名或包名")
+            FilterRow {
+                FilterChip(selected = filter == 0, onClick = { filter = 0 }, label = { Text("已hook (${snap.hookedAppCount})") })
+                FilterChip(selected = filter == 1, onClick = { filter = 1 }, label = { Text("全部应用") })
+                FilterChip(selected = filter == 2, onClick = { filter = 2 }, label = { Text("系统框架") })
+                FilterChip(selected = filter == 3, onClick = { filter = 3 }, label = { Text("未hook (${recommendedPkgs.size})") })
+            }
         }
         if (items.isEmpty()) {
             EmptyHint("没有匹配的应用", "换个关键词，或切换筛选条件。")
         } else {
             LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -509,12 +521,27 @@ private fun AppDetailModuleCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ModulesScreen(snap: Snapshot, onOpenModule: (String) -> Unit) {
+fun ModulesScreen(
+    snap: Snapshot,
+    onOpenModule: (String) -> Unit,
+    collapse: ScrollCollapseController,
+    tab: Int,
+) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
-    // 切换分类或搜索词变化后回到列表顶部
-    LaunchedEffect(filter, query) { listState.scrollToItem(0) }
+    // 切换分类或搜索词变化后回到列表顶部；但本次进入页面后的第一次 effect
+    // 不滚动 —— 从模块详情返回时滚动位置由 tabStates 恢复，不能把它冲掉。
+    // 注意这里必须用普通 remember（不能用 rememberSaveable）：返回是新的 composition，
+    // 只有普通 remember 才会重新变成 true，从而跳过“返回时”的这次 effect。
+    val firstEffect = remember { mutableStateOf(true) }
+    LaunchedEffect(filter, query) {
+        if (firstEffect.value) {
+            firstEffect.value = false
+        } else {
+            listState.scrollToItem(0)
+        }
+    }
 
     val items = remember(snap, query, filter) {
         snap.modules.filter { m ->
@@ -529,19 +556,22 @@ fun ModulesScreen(snap: Snapshot, onOpenModule: (String) -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        SearchField(query, { query = it }, "搜索模块名或包名")
-        FilterRow {
-            FilterChip(selected = filter == 0, onClick = { filter = 0 }, label = { Text("已启用 (${snap.enabledModuleCount})") })
-            FilterChip(selected = filter == 1, onClick = { filter = 1 }, label = { Text("全部 (${snap.modules.size})") })
-            FilterChip(selected = filter == 2, onClick = { filter = 2 }, label = { Text("已停用") })
-            FilterChip(selected = filter == 3, onClick = { filter = 3 }, label = { Text("含系统框架 (${snap.globalModuleCount})") })
+    Column(Modifier.fillMaxSize().nestedScroll(collapse.nestedScrollConnection())) {
+        CollapsibleHeader(collapse) {
+            SearchField(query, { query = it }, "搜索模块名或包名")
+            FilterRow {
+                FilterChip(selected = filter == 0, onClick = { filter = 0 }, label = { Text("已启用 (${snap.enabledModuleCount})") })
+                FilterChip(selected = filter == 1, onClick = { filter = 1 }, label = { Text("全部 (${snap.modules.size})") })
+                FilterChip(selected = filter == 2, onClick = { filter = 2 }, label = { Text("已停用") })
+                FilterChip(selected = filter == 3, onClick = { filter = 3 }, label = { Text("含系统框架 (${snap.globalModuleCount})") })
+            }
         }
         if (items.isEmpty()) {
             EmptyHint("没有匹配的模块", "换个关键词，或切换筛选条件。")
         } else {
             LazyColumn(
                 state = listState,
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -960,7 +990,12 @@ private fun LogHitCard(snap: Snapshot, proc: LogProcess, hits: List<com.kid.hook
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LogsScreen(snap: Snapshot, onExport: (ExportMode) -> Unit) {
+fun LogsScreen(
+    snap: Snapshot,
+    onExport: (ExportMode) -> Unit,
+    collapse: ScrollCollapseController,
+    tab: Int,
+) {
     var showSheet by remember { mutableStateOf(false) }
     var showAppSheet by remember { mutableStateOf(false) }
     var showModuleSheet by remember { mutableStateOf(false) }
@@ -1004,31 +1039,34 @@ fun LogsScreen(snap: Snapshot, onExport: (ExportMode) -> Unit) {
     val appLabel = effectiveApp?.let { key -> logApps.firstOrNull { it.key == key }?.label }
     val moduleLabel = effectiveModule?.let { pkg -> snap.labelOf[pkg] ?: pkg }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            LogFilterChip(
-                label = appLabel ?: "全部应用",
-                active = effectiveApp != null,
-                onClick = { showAppSheet = true },
-                modifier = Modifier.weight(1f),
-            )
-            LogFilterChip(
-                label = moduleLabel ?: "全部模块",
-                active = effectiveModule != null,
-                onClick = { showModuleSheet = true },
-                modifier = Modifier.weight(1f),
-            )
-            FilledTonalButton(
-                onClick = { showSheet = true },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+    val listState = rememberLazyListState()
+    Column(Modifier.fillMaxSize().nestedScroll(collapse.nestedScrollConnection())) {
+        CollapsibleHeader(collapse) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("导出", style = MaterialTheme.typography.labelMedium)
+                LogFilterChip(
+                    label = appLabel ?: "全部应用",
+                    active = effectiveApp != null,
+                    onClick = { showAppSheet = true },
+                    modifier = Modifier.weight(1f),
+                )
+                LogFilterChip(
+                    label = moduleLabel ?: "全部模块",
+                    active = effectiveModule != null,
+                    onClick = { showModuleSheet = true },
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalButton(
+                    onClick = { showSheet = true },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("导出", style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
         if (snap.logProcesses.isEmpty()) {
@@ -1037,6 +1075,8 @@ fun LogsScreen(snap: Snapshot, onExport: (ExportMode) -> Unit) {
             EmptyHint("没有匹配的日志", "当前筛选条件下没有日志，换一个应用或模块试试。")
         } else {
             LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1429,7 +1469,12 @@ private fun LogProcessCard(snap: Snapshot, proc: LogProcess) {
 // ====================================================================== 诊断
 
 @Composable
-fun DiagnosticsScreen(snap: Snapshot, onOpenModule: (String) -> Unit) {
+fun DiagnosticsScreen(
+    snap: Snapshot,
+    onOpenModule: (String) -> Unit,
+    collapse: ScrollCollapseController,
+    tab: Int,
+) {
     val grouped = remember(snap) { snap.warnings.groupBy { it.category } }
     var cleanupPkg by rememberSaveable { mutableStateOf<String?>(null) }
     // 每个分类的收起状态，默认全部收起
@@ -1439,7 +1484,10 @@ fun DiagnosticsScreen(snap: Snapshot, onOpenModule: (String) -> Unit) {
             restore = { it.toMutableStateList() },
         )
     ) { mutableStateListOf<Boolean>().apply { repeat(WarningCategory.entries.size) { add(true) } } }
+    val listState = rememberLazyListState()
     LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize().nestedScroll(collapse.nestedScrollConnection()),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

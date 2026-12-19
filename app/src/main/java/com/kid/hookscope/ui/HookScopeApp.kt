@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
@@ -28,7 +29,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,19 +59,24 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
@@ -111,8 +120,15 @@ fun HookScopeApp(vm: MainViewModel) {
             restore = { it.toMutableStateList() },
         )
     ) { mutableStateListOf<String>() }
+    // 顶栏 / 底栏 / 各页搜索筛选条共享的“下滑收起、上滑出现”控制器。
+    // 放在 HookScopeApp 里：进详情页时 MainTabs 会离开组合，控制器必须跨路由存活，
+    // 否则返回列表后分数值丢失、顶栏状态被重置。
+    val scrollCollapse = rememberScrollCollapseController()
     // 按路由保存页面状态：返回列表时保留搜索词、筛选条件和滚动位置
     val stateHolder = rememberSaveableStateHolder()
+    // 标签页状态容器：从详情页返回时 MainTabs 会重建，滚动位置 / 搜索词 / 筛选条件
+    // 保存在这里才不会丢；不同 tab 也各自独立保存。
+    val tabStates = rememberSaveableStateHolder()
 
     // 数据就绪后在后台预热图标，避免列表滚动时逐个加载造成掉帧
     val readySnap = (state as? UiState.Ready)?.snapshot
@@ -134,14 +150,32 @@ fun HookScopeApp(vm: MainViewModel) {
         is UiState.Ready -> {
             val snap = s.snapshot
             val route = backStack.lastOrNull() ?: ROUTE_TABS
-            val goBack: () -> Unit = { if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) }
+            // 返回列表时列表位置保持不变，同时顶栏/底栏/搜索条恢复展开（控制器跨路由存活，
+            // 不清的话从详情回来会带着详情前的收起分数值）
+            val goBack: () -> Unit = {
+                if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex)
+                scrollCollapse.reset()
+            }
+            // 切换 tab：回到选中页顶部，并把顶栏/底栏/搜索条恢复展开
+            val onTab: (Int) -> Unit = { target ->
+                if (target != tab) {
+                    tab = target
+                    scrollCollapse.reset()
+                }
+            }
             val openApp: (String) -> Unit = { pkg ->
                 val target = ROUTE_APP + pkg
-                if (backStack.lastOrNull() != target) backStack.add(target)
+                if (backStack.lastOrNull() != target) {
+                    backStack.add(target)
+                    scrollCollapse.reset()
+                }
             }
             val openModule: (String) -> Unit = { pkg ->
                 val target = ROUTE_MODULE + pkg
-                if (backStack.lastOrNull() != target) backStack.add(target)
+                if (backStack.lastOrNull() != target) {
+                    backStack.add(target)
+                    scrollCollapse.reset()
+                }
             }
 
             stateHolder.SaveableStateProvider(route) {
@@ -167,7 +201,12 @@ fun HookScopeApp(vm: MainViewModel) {
                     else -> MainTabs(
                         snap = snap,
                         tab = tab,
-                        onTab = { tab = it },
+                        tabStates = tabStates,
+                        scrollCollapse = scrollCollapse,
+                        onTab = { target ->
+                            // 切换 tab：该页列表回到顶部；重复点当前 tab 不处理
+                            if (target != tab) onTab(target)
+                        },
                         onOpenApp = openApp,
                         onOpenModule = openModule,
                         onRefresh = vm::refresh,
@@ -184,6 +223,8 @@ fun HookScopeApp(vm: MainViewModel) {
 private fun MainTabs(
     snap: Snapshot,
     tab: Int,
+    tabStates: SaveableStateHolder,
+    scrollCollapse: ScrollCollapseController,
     onTab: (Int) -> Unit,
     onOpenApp: (String) -> Unit,
     onOpenModule: (String) -> Unit,
@@ -192,42 +233,66 @@ private fun MainTabs(
 ) {
     // 非"应用"页时，系统返回先回到"应用"页，而不是直接退回桌面
     BackHandler(enabled = tab != 0) { onTab(0) }
-    // 每个标签页各自保存搜索词、筛选条件和滚动位置，切回来不重置
-    val tabStates = rememberSaveableStateHolder()
     val hazeState = remember { HazeState() }
+    // 上下两张"糊"（软玻璃）都靠 blur + 半透明 tint 做毛玻璃；系统不支持真模糊时退化为不透明 tint
+    val topGlass = HazeStyle(
+        backgroundColor = Color.Transparent,
+        tints = listOf(HazeTint(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))),
+        blurRadius = 24.dp,
+        noiseFactor = 0.04f,
+        fallbackTint = HazeTint(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)),
+    )
     Box(Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.surface,
+            // 内容区自己处理内边距（haze 需要内容铺到顶栏/底栏下面，所以 Scaffold 不带 padding）
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text("HookScope", style = MaterialTheme.typography.titleLarge)
-                            Text(
-                                text = "LSPosed 作用域透视 · 只读",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    actions = {
-                        IconButton(onClick = onRefresh) {
-                            Icon(Icons.Default.Refresh, contentDescription = "刷新")
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                )
+                Column {
+                    // 标题栏（HookScope 标志）常驻，不随滚动收起
+                    Box(Modifier.fillMaxWidth().statusBarsPadding().hazeChild(state = hazeState, style = topGlass)) {
+                        TopAppBar(
+                            title = {
+                                Column {
+                                    Text("HookScope", style = MaterialTheme.typography.titleLarge)
+                                    Text(
+                                        text = "LSPosed 作用域透视 · 只读",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            actions = {
+                                IconButton(onClick = onRefresh) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                                }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                        )
+                    }
+                    // 只读提示条：随滚动收起
+                    CollapsibleTopBar(
+                        collapse = scrollCollapse,
+                        hazeState = hazeState,
+                        style = topGlass,
+                    ) {
+                        ReadOnlyBanner()
+                    }
+                }
             },
-        ) { padding ->
+        ) {
             // haze：把标签页内容标记为可被底部玻璃采样模糊的源，内容从底栏下方滚过
-            Column(Modifier.padding(padding).fillMaxSize().haze(hazeState)) {
-                ReadOnlyBanner()
-                tabStates.SaveableStateProvider(tab) {
-                    when (tab) {
-                        0 -> AppsScreen(snap, onOpenApp)
-                        1 -> ModulesScreen(snap, onOpenModule)
-                        2 -> LogsScreen(snap, onExport = onExportLog)
-                        else -> DiagnosticsScreen(snap, onOpenModule)
+            Column(Modifier.fillMaxSize().haze(hazeState)) {
+                // 顶部留出「状态栏 + 顶栏 + 只读提示条」高度，搜索框/列表从提示条下面开始；
+                // 收起时这个 inset 跟着顶栏上滑同步归零，内容可以一直滑到状态栏下方。
+                CollapsibleTopInset(scrollCollapse) {
+                    tabStates.SaveableStateProvider(tab) {
+                        when (tab) {
+                            0 -> AppsScreen(snap, onOpenApp, scrollCollapse, tab)
+                            1 -> ModulesScreen(snap, onOpenModule, scrollCollapse, tab)
+                            2 -> LogsScreen(snap, onExport = onExportLog, collapse = scrollCollapse, tab = tab)
+                            else -> DiagnosticsScreen(snap, onOpenModule, scrollCollapse, tab)
+                        }
                     }
                 }
             }
@@ -237,8 +302,40 @@ private fun MainTabs(
             warningCount = snap.warnings.size,
             onTab = onTab,
             hazeState = hazeState,
+            collapse = scrollCollapse,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
+    }
+}
+
+/**
+ * 只读提示条容器：随滚动向上滑出并淡出，上滑时滑回。
+ * 标题栏（HookScope）不在这里，它常驻不收。
+ */
+@Composable
+private fun CollapsibleTopBar(
+    collapse: ScrollCollapseController,
+    hazeState: HazeState,
+    style: HazeStyle,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                // fraction 1→0：提示条向上滑出；alpha 用平方曲线，稍微收一点文字就明显变淡
+                val f = collapse.fraction
+                translationY = (f - 1f) * size.height
+                alpha = f * f
+            },
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .hazeChild(state = hazeState, style = style),
+        ) {
+            content()
+        }
     }
 }
 
@@ -258,6 +355,7 @@ private fun HookBottomBar(
     warningCount: Int,
     onTab: (Int) -> Unit,
     hazeState: HazeState,
+    collapse: ScrollCollapseController? = null,
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(30.dp)
@@ -279,7 +377,15 @@ private fun HookBottomBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 10.dp),
+            .padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 10.dp)
+            .graphicsLayer {
+                if (collapse != null) {
+                    // 收起时整条底栏向下滑出屏幕（外加淡出），alpha 用平方曲线更明显
+                    val f = collapse.fraction
+                    translationY = (1f - f) * size.height
+                    alpha = f * f
+                }
+            },
     ) {
         Box(
             modifier = Modifier
