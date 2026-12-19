@@ -32,44 +32,6 @@ HookScope/
         └── res/                # 图标、颜色、主题等资源
 ```
 
-## 环境要求
-
-- Android Studio（建议最新稳定版）
-- JDK 17
+大致适配版本
 - Android SDK `compileSdk = 36` / `minSdk = 26`
-- Gradle Wrapper 已包含在仓库中，无需单独安装 Gradle
-
-## 快速开始
-
-```bash
-git clone https://github.com/1ij502812-ui/HookScope.git
-cd HookScope
-```
-
-1. 复制配置模板并填写本地路径与签名信息：
-
-```bash
-cp gradle.properties.example gradle.properties
-```
-
-2. 在 `gradle.properties` 中设置 `sdk.dir`（或先在 Android Studio 中打开项目自动生成 `local.properties`），以及 Release 签名相关字段。
-3. 构建 Debug 版本：
-
-```bash
-./gradlew assembleDebug
-```
-
-> 如仅需编译调试，可暂时移除 `app/build.gradle.kts` 中 `release` 的 `signingConfig`，或按模板补齐签名配置。
-
-## 安全与提交说明
-
-仓库已通过 `.gitignore` 排除以下本地敏感内容，请勿提交：
-
-- `local.properties`（本地 SDK 路径）
-- `gradle.properties`（含 Release 签名密码）
-- `app/keystore/` 与 `*.jks` / `*.keystore` 等签名文件
-- `.gradle/`、`app/build/` 等构建缓存与产物
-
-## License
-
-未指定开源协议。如需开源，可在仓库根目录添加 `LICENSE` 文件。
+- 安卓8到安卓17
