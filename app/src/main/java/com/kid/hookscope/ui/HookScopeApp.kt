@@ -12,7 +12,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -34,7 +33,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
@@ -71,11 +69,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -91,6 +89,11 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.hazeChild
+import com.kyant.shapes.Capsule
+import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
+import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,10 +102,12 @@ import java.io.File
 private const val ROUTE_TABS = "tabs"
 private const val ROUTE_APP = "app:"
 private const val ROUTE_MODULE = "module:"
+private const val ROUTE_UPDATES = "updates"
 
 @Composable
 fun HookScopeApp(vm: MainViewModel) {
     val state by vm.state.collectAsState()
+    val updateState by vm.updateState.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val onExportLog: (ExportMode) -> Unit = { mode ->
@@ -170,9 +175,25 @@ fun HookScopeApp(vm: MainViewModel) {
                 val target = ROUTE_MODULE + pkg
                 if (backStack.lastOrNull() != target) backStack.add(target)
             }
+            val openUpdates: () -> Unit = {
+                if (backStack.lastOrNull() != ROUTE_UPDATES) backStack.add(ROUTE_UPDATES)
+            }
 
             stateHolder.SaveableStateProvider(route) {
                 when {
+                    route == ROUTE_UPDATES -> {
+                        ModuleUpdatesScreen(
+                            snap = snap,
+                            updateState = updateState,
+                            collapse = scrollCollapse,
+                            onBack = goBack,
+                            onCheck = { force -> vm.checkModuleUpdates(force) },
+                            onInstallAll = vm::installAllUpdates,
+                            onInstall = vm::installModuleUpdate,
+                            onClearToast = vm::clearUpdateToast,
+                        )
+                    }
+
                     route.startsWith(ROUTE_MODULE) -> {
                         val module = snap.modules.firstOrNull { it.pkg == route.removePrefix(ROUTE_MODULE) }
                         if (module != null) {
@@ -202,6 +223,8 @@ fun HookScopeApp(vm: MainViewModel) {
                         },
                         onOpenApp = openApp,
                         onOpenModule = openModule,
+                        onOpenUpdates = openUpdates,
+                        updateCount = updateState.results.values.count { it.hasUpdate },
                         onRefresh = vm::refresh,
                         onExportLog = onExportLog,
                     )
@@ -221,6 +244,8 @@ private fun MainTabs(
     onTab: (Int) -> Unit,
     onOpenApp: (String) -> Unit,
     onOpenModule: (String) -> Unit,
+    onOpenUpdates: () -> Unit,
+    updateCount: Int,
     onRefresh: () -> Unit,
     onExportLog: (ExportMode) -> Unit,
 ) {
@@ -235,101 +260,101 @@ private fun MainTabs(
         noiseFactor = 0.04f,
         fallbackTint = HazeTint(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)),
     )
-    Box(Modifier.fillMaxSize()) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.surface,
-            // 内容区自己处理内边距（haze 需要内容铺到顶栏/底栏下面，所以 Scaffold 不带 padding）
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = {
-                Column {
-                    // 标题栏（HookScope 标志）常驻，不随滚动收起
-                    Box(Modifier.fillMaxWidth().statusBarsPadding().hazeChild(state = hazeState, style = topGlass)) {
-                        TopAppBar(
-                            title = {
-                                Column {
-                                    Text("HookScope", style = MaterialTheme.typography.titleLarge)
-                                    Text(
-                                        text = "LSPosed 作用域透视 · 只读",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    GlasmioBackdropHost(
+        modifier = Modifier.fillMaxSize(),
+        sampledContent = {
+            Box(Modifier.fillMaxSize()) {
+                Scaffold(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    // 内容区自己处理内边距（haze 需要内容铺到顶栏/底栏下面，所以 Scaffold 不带 padding）
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    topBar = {
+                        Column {
+                            // 标题栏（HookScope 标志）常驻，不随滚动收起
+                            Box(Modifier.fillMaxWidth().statusBarsPadding().hazeChild(state = hazeState, style = topGlass)) {
+                                TopAppBar(
+                                    title = {
+                                        Column {
+                                            Text("HookScope", style = MaterialTheme.typography.titleLarge)
+                                            Text(
+                                                text = "LSPosed 作用域透视 · 只读",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    },
+                                    actions = {
+                                        // 临时入口：模块与更新（后续可挪到想好的位置）
+                                        Box {
+                                            IconButton(onClick = onOpenUpdates) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_update),
+                                                    contentDescription = "模块与更新",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            if (updateCount > 0) {
+                                                Badge(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .offset(x = (-4).dp, y = 4.dp),
+                                                    containerColor = MaterialTheme.colorScheme.error,
+                                                ) {
+                                                    Text(if (updateCount > 99) "99+" else updateCount.toString())
+                                                }
+                                            }
+                                        }
+                                        IconButton(onClick = onRefresh) {
+                                            Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                                        }
+                                    },
+                                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                                )
+                            }
+                            // 只读提示条常驻，不随滚动收起
+                            Box(Modifier.fillMaxWidth().hazeChild(state = hazeState, style = topGlass)) {
+                                ReadOnlyBanner()
+                            }
+                        }
+                    },
+                ) {
+                    // haze：把标签页内容标记为可被顶部玻璃采样模糊的源
+                    Column(Modifier.fillMaxSize().haze(hazeState)) {
+                        // 顶部留出「状态栏 + 顶栏 + 常驻只读提示条」高度
+                        TopContentInset {
+                            tabStates.SaveableStateProvider(tab) {
+                                when (tab) {
+                                    0 -> AppsScreen(snap, onOpenApp, scrollCollapse, tab)
+                                    1 -> ModulesScreen(snap, onOpenModule, scrollCollapse, tab)
+                                    2 -> LogsScreen(snap, onExport = onExportLog, collapse = scrollCollapse, tab = tab)
+                                    else -> DiagnosticsScreen(snap, onOpenModule, scrollCollapse, tab)
                                 }
-                            },
-                            actions = {
-                                IconButton(onClick = onRefresh) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "刷新")
-                                }
-                            },
-                            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                        )
-                    }
-                    // 只读提示条：随滚动收起
-                    CollapsibleTopBar(
-                        collapse = scrollCollapse,
-                        hazeState = hazeState,
-                        style = topGlass,
-                    ) {
-                        ReadOnlyBanner()
-                    }
-                }
-            },
-        ) {
-            // haze：把标签页内容标记为可被底部玻璃采样模糊的源，内容从底栏下方滚过
-            Column(Modifier.fillMaxSize().haze(hazeState)) {
-                // 顶部留出「状态栏 + 顶栏 + 只读提示条」高度，搜索框/列表从提示条下面开始；
-                // 收起时这个 inset 跟着顶栏上滑同步归零，内容可以一直滑到状态栏下方。
-                CollapsibleTopInset(scrollCollapse) {
-                    tabStates.SaveableStateProvider(tab) {
-                        when (tab) {
-                            0 -> AppsScreen(snap, onOpenApp, scrollCollapse, tab)
-                            1 -> ModulesScreen(snap, onOpenModule, scrollCollapse, tab)
-                            2 -> LogsScreen(snap, onExport = onExportLog, collapse = scrollCollapse, tab = tab)
-                            else -> DiagnosticsScreen(snap, onOpenModule, scrollCollapse, tab)
+                            }
                         }
                     }
                 }
             }
-        }
-        HookBottomBar(
-            tab = tab,
-            warningCount = snap.warnings.size,
-            onTab = onTab,
-            hazeState = hazeState,
-            collapse = scrollCollapse,
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
-    }
-}
-
-/**
- * 只读提示条容器：随滚动向上滑出并淡出，上滑时滑回。
- * 标题栏（HookScope）不在这里，它常驻不收。
- */
-@Composable
-private fun CollapsibleTopBar(
-    collapse: ScrollCollapseController,
-    hazeState: HazeState,
-    style: HazeStyle,
-    content: @Composable () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                // fraction 1→0：提示条向上滑出；alpha 用平方曲线，稍微收一点文字就明显变淡
-                val f = collapse.fraction
-                translationY = (f - 1f) * size.height
-                alpha = f * f
-            },
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .hazeChild(state = hazeState, style = style),
-        ) {
-            content()
-        }
-    }
+        },
+        overlayContent = {
+            // Glasmio 的玻璃组件需要自己的主题与 backdrop 宿主；只包裹底栏，不影响正文 MaterialTheme。
+            GlasmioTheme(
+                isDark = isDark,
+                colorScheme = MaterialTheme.colorScheme,
+                typography = MaterialTheme.typography,
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    HookBottomBar(
+                        tab = tab,
+                        warningCount = snap.warnings.size,
+                        onTab = onTab,
+                        collapse = scrollCollapse,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            }
+        },
+    )
 }
 
 private data class BottomTab(val label: String, val iconRes: Int)
@@ -341,31 +366,15 @@ private val BOTTOM_TABS = listOf(
     BottomTab("诊断", R.drawable.ic_tab_diag),
 )
 
-/** 悬浮液态玻璃底栏：毛玻璃背景 + 高光描边；仅图标，选中项为环绕光圈，切换时指示器滑动过去 */
+/** 悬浮液态玻璃底栏：使用 Glasmio 的 NavigationGlassMaterial 真实玻璃材质；仅图标，选中项为环绕光圈 */
 @Composable
 private fun HookBottomBar(
     tab: Int,
     warningCount: Int,
     onTab: (Int) -> Unit,
-    hazeState: HazeState,
     collapse: ScrollCollapseController? = null,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(30.dp)
-    val glassStyle = HazeStyle(
-        backgroundColor = Color.Transparent,
-        tints = listOf(HazeTint(MaterialTheme.colorScheme.surface.copy(alpha = 0.52f))),
-        blurRadius = 24.dp,
-        noiseFactor = 0.06f,
-        fallbackTint = HazeTint(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)),
-    )
-    val rimBrush = Brush.linearGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f),
-            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f),
-            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-        ),
-    )
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -380,16 +389,14 @@ private fun HookBottomBar(
                 }
             },
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(elevation = 10.dp, shape = shape, clip = false)
-                .clip(shape)
-                .hazeChild(state = hazeState, style = glassStyle)
-                .border(width = 1.dp, brush = rimBrush, shape = shape),
+        GlassSurface(
+            modifier = Modifier.fillMaxWidth().height(58.dp),
+            shape = Capsule(),
+            material = NavigationGlassMaterial.RegularMedium,
+            contentAlignment = Alignment.Center,
         ) {
             BoxWithConstraints(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
                 val itemWidth = maxWidth / BOTTOM_TABS.size
                 val indicatorX by animateDpAsState(

@@ -2,7 +2,11 @@ package com.kid.hookscope.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -14,6 +18,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,6 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
@@ -47,8 +53,11 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -64,6 +73,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -77,17 +87,23 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.kid.hookscope.MainViewModel
 import com.kid.hookscope.data.AppEntry
 import com.kid.hookscope.data.ExportMode
+import com.kid.hookscope.data.ModuleUpdater
 import com.kid.hookscope.data.HookRef
 import com.kid.hookscope.data.LogProcess
 import com.kid.hookscope.data.ModuleInfo
 import com.kid.hookscope.data.PseudoApps
+import com.kid.hookscope.data.RootShell
 import com.kid.hookscope.data.ScopeRow
 import com.kid.hookscope.data.Snapshot
 import com.kid.hookscope.data.WarningCategory
 import com.kid.hookscope.data.WarningItem
 import com.kid.hookscope.data.WarningLevel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.Collator
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -201,14 +217,14 @@ fun AppsScreen(
 
     val listState = rememberLazyListState()
     Column(Modifier.fillMaxSize().nestedScroll(collapse.nestedScrollConnection())) {
-        // 下滑时搜索框与筛选条一起收起，上滑出现
+        // 搜索框常驻，只收起筛选标签行
+        SearchField(query, { query = it }, "搜索应用名或包名")
         CollapsibleHeader(collapse) {
-            SearchField(query, { query = it }, "搜索应用名或包名")
             FilterRow {
                 FilterChip(selected = filter == 0, onClick = { filter = 0 }, label = { Text("已hook (${snap.hookedAppCount})") })
-                FilterChip(selected = filter == 1, onClick = { filter = 1 }, label = { Text("全部应用") })
-                FilterChip(selected = filter == 2, onClick = { filter = 2 }, label = { Text("系统框架") })
                 FilterChip(selected = filter == 3, onClick = { filter = 3 }, label = { Text("未hook (${recommendedPkgs.size})") })
+                FilterChip(selected = filter == 2, onClick = { filter = 2 }, label = { Text("系统框架") })
+                FilterChip(selected = filter == 1, onClick = { filter = 1 }, label = { Text("全部应用") })
             }
         }
         if (items.isEmpty()) {
@@ -216,8 +232,9 @@ fun AppsScreen(
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                modifier = Modifier.fillMaxSize()
+                    .listTopFade(MaterialTheme.colorScheme.surface, height = 14.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(items, key = { it.pkg }) { app ->
@@ -557,8 +574,9 @@ fun ModulesScreen(
     }
 
     Column(Modifier.fillMaxSize().nestedScroll(collapse.nestedScrollConnection())) {
+        // 搜索框常驻，只收起筛选标签行
+        SearchField(query, { query = it }, "搜索模块名或包名")
         CollapsibleHeader(collapse) {
-            SearchField(query, { query = it }, "搜索模块名或包名")
             FilterRow {
                 FilterChip(selected = filter == 0, onClick = { filter = 0 }, label = { Text("已启用 (${snap.enabledModuleCount})") })
                 FilterChip(selected = filter == 1, onClick = { filter = 1 }, label = { Text("全部 (${snap.modules.size})") })
@@ -571,8 +589,9 @@ fun ModulesScreen(
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                modifier = Modifier.fillMaxSize()
+                    .listTopFade(MaterialTheme.colorScheme.surface, height = 14.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(items, key = { it.pkg }) { m ->
@@ -660,6 +679,150 @@ private fun ModuleRow(snap: Snapshot, m: ModuleInfo, onClick: () -> Unit) {
 
 // ====================================================================== 模块详情
 
+/**
+ * 在 LSPosed 管理器中打开指定模块详情页。
+ *
+ * LSPosed 的隐藏/寄生管理器不通过 org.lsposed.manager 包名启动，而是由 daemon 注册一个
+ * 随机 UUID action 的广播接收器；点击 “LSPosed 已加载” 状态通知时发送该广播，
+ * daemon 再按 data=module://<pkg>:<userId> 打开对应模块详情。
+ *
+ * 所以这里优先从 root 可见的 PendingIntent 记录里提取当前随机的 openManager action，
+ * 然后直接发一条带 module:// data 的广播。这样不依赖 LSPosed 管理器是否已在后台运行，
+ * 也不会触发 BugreportWarningActivity 的错误报告警告框。
+ */
+private const val SCOPEVIEW_PKG = "io.github.zhongjitianqianguai.scopeview"
+
+/** 从 dumpsys activity intents 中找出 LSPosed daemon 注册的 openManager 随机 action。 */
+private fun findLsposedOpenManagerAction(): String? {
+    val lines = RootShell.exec("dumpsys activity intents", 15).output.lineSequence().toList()
+    val uuid = Regex("requestIntent=act=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+    for (i in lines.indices) {
+        val header = lines[i]
+        if (!header.contains("type=broadcastIntent")) continue
+        if (!header.contains("uid=0")) continue
+        if (!header.contains("packageName=android")) continue
+        for (j in i + 1 until kotlin.math.min(i + 6, lines.size)) {
+            val line = lines[j]
+            if (!line.contains("pkg=android")) continue
+            val match = uuid.find(line) ?: continue
+            return match.groupValues[1]
+        }
+    }
+    return null
+}
+
+private fun openInLsposedManager(context: Context, module: ModuleInfo): RootShell.Result {
+    val userId = module.scopes.firstOrNull()?.userId ?: 0
+    val data = "module://${module.pkg}:$userId"
+
+    // 首选：LSPosed daemon 的随机 action 广播，稳定且不弹警告框。
+    val action = findLsposedOpenManagerAction()
+    if (action != null) {
+        val cmd = "am broadcast --user 0 -a '$action' -d '$data' -p android"
+        var result = RootShell.exec(cmd, 15)
+        // 管理器冷启动时第一发可能只把进程拉起来、停在模块列表；稍等后补发一次即可进详情。
+        if (result.exit == 0) {
+            Thread.sleep(700)
+            result = RootShell.exec(cmd, 15)
+        }
+        if (result.exit == 0 && !result.output.contains("Error", ignoreCase = true)) return result
+    }
+
+    // 次选：复用 ScopeView 的 root 入口类（它也是走通知广播路由）。
+    val svApk = try {
+        context.packageManager.getApplicationInfo(SCOPEVIEW_PKG, 0).sourceDir
+    } catch (_: Throwable) {
+        null
+    }
+    if (svApk != null) {
+        val cmd = "CLASSPATH='$svApk' /system/bin/app_process /system/bin " +
+            "io.github.zhongjitianqianguai.scopeview.ManagerLaunchMain '$data'"
+        val r = RootShell.exec(cmd, 15)
+        if (r.exit == 0) return r
+    }
+
+    // 最后兜底：仍走 LAUNCH_MANAGER，但在框架未拦截时可能弹出错误报告警告框。
+    val command = listOf(
+        "am start --user $userId",
+        "-n com.android.shell/.BugreportWarningActivity",
+        "-a android.intent.action.MAIN",
+        "-c org.lsposed.manager.LAUNCH_MANAGER",
+        "-d '$data'",
+    ).joinToString(" ")
+    return RootShell.exec(command, 15)
+}
+
+/** 模块应用的启动目标：普通 intent，或需要用 root 显式启动的组件名。 */
+private data class AppLaunchTarget(
+    val intent: Intent? = null,
+    val rootComponent: String? = null,
+)
+
+/**
+ * 找模块应用的可启动入口。
+ *
+ * 不能只用 getLaunchIntentForPackage：部分 Xposed 模块虽然声明了 MAIN/LAUNCHER，也能显式启动，
+ * 但包被标记为 disabled，普通 PackageManager 查询会把它们全部过滤掉，导致按钮误灰。
+ * 所以最后再用 root 执行 cmd package resolve-activity 找真实组件。
+ */
+private val launchTargetCache = HashMap<String, AppLaunchTarget>()
+
+private fun findModuleLaunchTarget(context: Context, pkg: String): AppLaunchTarget? {
+    synchronized(launchTargetCache) {
+        launchTargetCache[pkg]?.let { return it }
+    }
+    val target = resolveModuleLaunchTarget(context, pkg)
+    if (target != null) {
+        synchronized(launchTargetCache) { launchTargetCache[pkg] = target }
+    }
+    return target
+}
+
+private fun resolveModuleLaunchTarget(context: Context, pkg: String): AppLaunchTarget? {
+    val pm = context.packageManager
+    pm.getLaunchIntentForPackage(pkg)?.let {
+        return AppLaunchTarget(intent = it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val info = pm.queryIntentActivities(launcher, PackageManager.MATCH_DISABLED_COMPONENTS)
+        .firstOrNull { it.activityInfo.packageName == pkg }
+    if (info != null) {
+        return AppLaunchTarget(
+            intent = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(ComponentName(info.activityInfo.packageName, info.activityInfo.name))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    val resolved = RootShell.exec(
+        "cmd package resolve-activity --brief -a android.intent.action.MAIN " +
+            "-c android.intent.category.LAUNCHER $pkg",
+        8,
+    ).output.lineSequence()
+        .map { it.trim() }
+        .firstOrNull { it.startsWith("$pkg/") }
+        ?: return null
+    return AppLaunchTarget(rootComponent = resolved)
+}
+
+/** 用系统 launcher intent 或 root 显式组件打开模块应用；没有可启动界面时返回 false。 */
+private fun launchModuleApp(context: Context, target: AppLaunchTarget?): Boolean {
+    if (target == null) return false
+    if (target.intent != null) {
+        return try {
+            context.startActivity(target.intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+    val component = target.rootComponent ?: return false
+    val result = RootShell.exec("am start --user 0 -n '$component'", 12)
+    return result.exit == 0 && !result.output.contains("Error", ignoreCase = true)
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ModuleDetailScreen(
@@ -669,11 +832,23 @@ fun ModuleDetailScreen(
     onOpenApp: (String) -> Unit,
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showCleanup by rememberSaveable { mutableStateOf(false) }
     val hitsByProcess = remember(snap, module.pkg) {
         snap.logProcesses.mapNotNull { proc ->
             val hits = proc.hits.filter { it.modulePkg == module.pkg }
             if (hits.isEmpty()) null else proc to hits
+        }
+    }
+    // 模块未必有可启动的 Activity（很多 Xposed 模块无界面），预先判断以便禁用按钮。
+    // 兼容包被禁用但仍可显式打开界面的模块，不依赖 LSPosed 配置库里可能不准的 installed 标记。
+    // 注意：root 解析组件会起 su 进程，必须放到后台，否则会阻塞首帧，导致详情页进入发卡。
+    var launchTarget by remember(module.pkg) { mutableStateOf<AppLaunchTarget?>(null) }
+    LaunchedEffect(module.pkg) {
+        launchTarget = null
+        launchTarget = withContext(Dispatchers.IO) {
+            findModuleLaunchTarget(context, module.pkg)
         }
     }
 
@@ -744,6 +919,39 @@ fun ModuleDetailScreen(
                                 )
                             }
                             Switch(checked = module.isEnabled, onCheckedChange = null, enabled = false)
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    scope.launch {
+                                        val result = withContext(Dispatchers.IO) { openInLsposedManager(context, module) }
+                                        val ok = result.exit == 0 && !result.output.contains("Error", ignoreCase = true)
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "已在 LSPosed 管理器中打开" else "打开失败：${result.output.take(120)}",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("在管理器打开", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (!launchModuleApp(context, launchTarget)) {
+                                        Toast.makeText(context, "该模块没有可启动的应用", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                enabled = launchTarget != null,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("打开应用", maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -1076,8 +1284,9 @@ fun LogsScreen(
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
+                modifier = Modifier.fillMaxSize()
+                    .listTopFade(MaterialTheme.colorScheme.surface, height = 14.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(filteredProcesses, key = { it.process }) { proc ->
@@ -1891,6 +2100,489 @@ private fun CleanupStep(no: String, title: String, body: String) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+// ====================================================================== 模块与更新
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ModuleUpdatesScreen(
+    snap: Snapshot,
+    updateState: MainViewModel.UpdateUiState,
+    collapse: ScrollCollapseController,
+    onBack: () -> Unit,
+    onCheck: (Boolean) -> Unit,
+    onInstallAll: () -> Unit,
+    onInstall: (String, String) -> Unit,
+    onClearToast: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableIntStateOf(0) }
+    var detailPkg by rememberSaveable { mutableStateOf<String?>(null) }
+    val results = updateState.results
+
+    // 弹出 toast 提示并自动清除
+    val toast = updateState.toast
+    if (toast != null) {
+        LaunchedEffect(toast) {
+            Toast.makeText(context, toast, Toast.LENGTH_LONG).show()
+            onClearToast()
+        }
+    }
+
+    // 只保留已安装模块，屏蔽 LSPosed 配置库里的卸载残留（无图标、无法更新）
+    val installedModules = remember(snap) { snap.modules.filter { it.installed } }
+    val updateCount = remember(installedModules, results) {
+        installedModules.count { results[it.pkg]?.hasUpdate == true }
+    }
+    val outsideCount = remember(installedModules) {
+        installedModules.count { !ModuleUpdater.inLsposedRepo(context, it.pkg) }
+    }
+
+    val sorted = remember(installedModules, results, filter, query, outsideCount) {
+        val q = query.trim()
+        installedModules.asSequence()
+            .filter { m ->
+                val okFilter = when (filter) {
+                    0 -> results[m.pkg]?.hasUpdate == true          // 可更新
+                    1 -> !ModuleUpdater.inLsposedRepo(context, m.pkg) // LSP仓库外
+                    else -> true                                    // 全部
+                }
+                okFilter && (q.isEmpty() || m.label.contains(q, true) || m.pkg.contains(q, true))
+            }
+            .toList()
+            .sortedWith(
+                // 有更新的排名提前；其余按中文拼音字典序
+                compareByDescending<ModuleInfo> { results[it.pkg]?.hasUpdate == true }
+                    .thenBy(ModuleUpdater.pinyinComparator) { it.label }
+            )
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
+        topBar = { DetailTopBar("模块与更新", onBack) },
+    ) { padding ->
+    Column(Modifier.padding(padding).fillMaxSize().nestedScroll(collapse.nestedScrollConnection())) {
+        SearchField(query, { query = it }, "搜索模块名或包名")
+        CollapsibleHeader(collapse) {
+            FilterRow {
+                FilterChip(selected = filter == 0, onClick = { filter = 0 }, label = { Text("可更新 ($updateCount)") })
+                FilterChip(selected = filter == 1, onClick = { filter = 1 }, label = { Text("LSP仓库外 ($outsideCount)") })
+                FilterChip(selected = filter == 2, onClick = { filter = 2 }, label = { Text("全部 (${installedModules.size})") })
+            }
+        }
+        // 检查更新 / 全部更新操作条（常驻）
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val busy = updateState.installTasks.isNotEmpty() || updateState.installingAll
+            FilledTonalButton(
+                onClick = { onCheck(false) },
+                enabled = !updateState.checking && !busy,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                if (updateState.checking) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("检查中…", style = MaterialTheme.typography.labelMedium)
+                } else {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("检查更新", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            FilledTonalButton(
+                onClick = onInstallAll,
+                enabled = updateCount > 0 && !updateState.checking && !busy,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                if (updateState.installingAll) {
+                    Text("更新中 ${updateState.batchDone}/${updateState.batchTotal}", style = MaterialTheme.typography.labelMedium)
+                } else {
+                    Text("全部更新 ($updateCount)", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = { onCheck(true) }, enabled = !updateState.checking && !busy) {
+                Icon(Icons.Default.Refresh, contentDescription = "重新扫描仓库")
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (updateState.lastCheckAt > 0) {
+                    val t = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(updateState.lastCheckAt))
+                    "上次检查 $t"
+                } else {
+                    "自动匹配 LSPosed 官方仓库"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        // 自动检查进度条（放在「检查更新」按钮正下方一条）
+        // 自动检查很快（1 小时内已缓存的模块不请求），至少保留约 0.7s 让进度条可见，不至于一闪而过
+        var showAutoProgress by remember { mutableStateOf(false) }
+        // 在进度条消失后才出现的限流提示（否则刚结束的瞬间进度条与红字会同时占位）
+        var showRateLimitHint by remember { mutableStateOf(false) }
+        LaunchedEffect(updateState.autoChecking) {
+            if (updateState.autoChecking) {
+                showAutoProgress = true
+                showRateLimitHint = false
+            } else if (showAutoProgress) {
+                kotlinx.coroutines.delay(700)
+                showAutoProgress = false
+                showRateLimitHint = true
+            } else {
+                showRateLimitHint = true
+            }
+        }
+        if (updateState.autoChecking || showAutoProgress) {
+            AutoCheckProgressRow(
+                done = if (updateState.autoChecking) updateState.autoDone else updateState.autoTotal,
+                total = updateState.autoTotal,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 6.dp),
+            )
+        } else if (showRateLimitHint && updateState.rateLimitResetAt > 0L) {
+            val resetText = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(updateState.rateLimitResetAt * 1000))
+            Text(
+                text = "自动检查被 GitHub 限流（未认证 60 次/小时），约 $resetText 恢复后可再检查",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 6.dp),
+            )
+        }
+        if (sorted.isEmpty()) {
+            EmptyHint("没有匹配的模块", "换个关键词，或切换筛选条件。")
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize()
+                    .listTopFade(MaterialTheme.colorScheme.surface, height = 14.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(sorted, key = { it.pkg }) { m ->
+                    ModuleUpdateCard(
+                        module = m,
+                        result = results[m.pkg],
+                        repo = ModuleUpdater.getRepo(context, m.pkg),
+                        installTask = updateState.installTasks[m.pkg],
+                        onInstall = { url -> onInstall(m.pkg, url) },
+                        onDetail = { detailPkg = m.pkg },
+                    )
+                }
+                item { Spacer(Modifier.height(8.dp)) }
+            }
+        }
+    }
+    }
+
+    // 点击卡片查看更新详情
+    val detailModule = remember(detailPkg, installedModules) { installedModules.firstOrNull { it.pkg == detailPkg } }
+    if (detailModule != null) {
+        UpdateDetailSheet(
+            module = detailModule,
+            result = results[detailModule.pkg],
+            repo = ModuleUpdater.getRepo(context, detailModule.pkg),
+            installTask = updateState.installTasks[detailModule.pkg],
+            onDismiss = { detailPkg = null },
+            onInstall = { url -> onInstall(detailModule.pkg, url) },
+        )
+    }
+}
+
+@Composable
+private fun AutoCheckProgressRow(done: Int, total: Int, modifier: Modifier = Modifier) {
+    val hasTotal = total > 0
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (hasTotal) "自动检查中 $done/$total" else "正在同步 LSPosed 仓库索引…",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            if (hasTotal) {
+                Text(
+                    text = "${(done * 100 / total).coerceIn(0, 100)}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        if (hasTotal) {
+            LinearProgressIndicator(
+                progress = { done.toFloat() / total.coerceAtLeast(1) },
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(MaterialTheme.shapes.small),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(MaterialTheme.shapes.small),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UpdateDetailSheet(
+    module: ModuleInfo,
+    result: ModuleUpdater.CheckResult?,
+    repo: String?,
+    installTask: MainViewModel.InstallTask?,
+    onDismiss: () -> Unit,
+    onInstall: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val rel = result?.release
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppIcon(pkg = module.pkg, label = module.label, size = 48.dp, apkPath = module.apkPath)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(module.label, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(module.pkg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (result?.hasUpdate == true) {
+                    Pill(text = "可更新", container = MaterialTheme.colorScheme.primary, content = MaterialTheme.colorScheme.onPrimary)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            UpdateDetailRow("当前版本", module.versionDisplay)
+            if (rel != null) {
+                UpdateDetailRow("最新版本", "${rel.version}（${rel.tag}）")
+                UpdateDetailRow(
+                    "更新源",
+                    when {
+                        repo != null -> repo
+                        ModuleUpdater.inLsposedRepo(context, module.pkg) -> "LSPosed 官方仓库"
+                        else -> "LSPosed 仓库外"
+                    },
+                )
+                rel.publishedAt?.let { UpdateDetailRow("发布日期", it) }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text("更新详情", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(6.dp))
+            val notes = rel?.notes?.takeIf { it.isNotBlank() }
+            Text(
+                text = notes ?: "作者未提供更新说明。",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (notes == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(18.dp))
+            if (result?.hasUpdate == true) {
+                val apkUrl = rel?.apkUrl
+                if (apkUrl != null && installTask == null) {
+                    FilledTonalButton(
+                        onClick = { onInstall(apkUrl); onDismiss() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("更新到 ${rel.version}")
+                    }
+                } else if (apkUrl == null) {
+                    FilledTonalButton(
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("无 APK 附件")
+                    }
+                }
+            }
+            rel?.htmlUrl?.let { url ->
+                if (result?.hasUpdate == true) Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("在浏览器打开 Release 页面")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateDetailRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(72.dp),
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ModuleUpdateCard(
+    module: ModuleInfo,
+    result: ModuleUpdater.CheckResult?,
+    repo: String?,
+    installTask: MainViewModel.InstallTask?,
+    onInstall: (String) -> Unit,
+    onDetail: () -> Unit,
+) {
+    val context = LocalContext.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onDetail),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppIcon(pkg = module.pkg, label = module.label, size = 42.dp, apkPath = module.apkPath)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(module.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(module.pkg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (result?.hasUpdate == true) {
+                    Pill(text = "可更新", container = MaterialTheme.colorScheme.primary, content = MaterialTheme.colorScheme.onPrimary)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "当前版本：${module.versionDisplay}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text("·", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = when {
+                        repo != null -> "源：$repo"
+                        ModuleUpdater.inLsposedRepo(context, module.pkg) -> "LSPosed 官方仓库"
+                        else -> "LSPosed 仓库外"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // 检查结果显示
+            val rel = result?.release
+            when {
+                result?.error != null -> {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "检查失败：${result.error}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                rel != null -> {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "最新版：${rel.version}（${rel.tag}）" + (rel.publishedAt?.let { " · $it" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (result.hasUpdate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (result.hasUpdate && !rel.notes.isNullOrBlank()) {
+                        Text(
+                            text = rel.notes.replace(Regex("\\s+"), " ").take(120),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            // 「更新」按钮：进度条直接铺在按钮内，下载 100% 后同步切换为「安装中…」
+            if (result?.hasUpdate == true) {
+                Spacer(Modifier.height(10.dp))
+                val apkUrl = rel?.apkUrl
+                val task = installTask
+                when {
+                    task != null -> {
+                        val label = if (task.installing) "安装中…" else "下载中 ${task.percent}%"
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(40.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .background(MaterialTheme.colorScheme.secondaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (task.installing) {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxSize(),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                    trackColor = Color.Transparent,
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    progress = { task.percent / 100f },
+                                    modifier = Modifier.fillMaxSize(),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                    trackColor = Color.Transparent,
+                                )
+                            }
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                    apkUrl != null -> {
+                        FilledTonalButton(
+                            onClick = { onInstall(apkUrl) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("更新", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    else -> {
+                        FilledTonalButton(
+                            onClick = {},
+                            enabled = false,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("无 APK 附件", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
         }
     }
 }

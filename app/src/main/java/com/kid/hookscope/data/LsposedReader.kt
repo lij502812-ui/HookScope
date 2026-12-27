@@ -90,8 +90,9 @@ class LsposedReader(private val context: Context) {
             val ai = aiPm ?: archive?.applicationInfo
             val rawLabel = ai?.let { runCatching { it.loadLabel(pm).toString() }.getOrNull() }
             val label = rawLabel?.takeIf { it.isNotBlank() && it != pkg } ?: pkg
-            val ver = archive?.versionName
-                ?: aiPm?.let { runCatching { pm.getPackageInfo(pkg, 0).versionName }.getOrNull() }
+            val piPm = if (aiPm != null) runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull() else null
+            val ver = archive?.versionName ?: piPm?.versionName
+            val verCode = archive?.longVersionCode ?: piPm?.longVersionCode ?: 0L
             val srcDir = readablePath ?: aiPm?.sourceDir
             val meta = if (srcDir != null) readApkMeta(pkg, srcDir) else ApkMeta(null, false)
             val description = readModuleDescription(pkg, aiPm, archive?.applicationInfo, readablePath)
@@ -102,6 +103,7 @@ class LsposedReader(private val context: Context) {
                 pkg = pkg,
                 label = label,
                 versionName = ver,
+                versionCode = verCode,
                 installed = aiPm != null || archive != null,
                 enabledUsers = raw.enabled[pkg] ?: emptySet(),
                 disabledUsers = raw.disabled[pkg] ?: emptySet(),

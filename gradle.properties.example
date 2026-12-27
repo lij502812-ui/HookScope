@@ -4,6 +4,9 @@ org.gradle.configuration-cache=false
 android.useAndroidX=true
 android.nonTransitiveRClass=true
 kotlin.code.style=official
+# AGP 9: 暂用经典 DSL + 外部 Kotlin 插件（迁移内置 Kotlin 后可删除）
+android.builtInKotlin=false
+android.newDsl=false
 
 # Release 签名（本地 keystore，请复制本文件为 gradle.properties 后填写）
 RELEASE_STORE_FILE=keystore/my_key

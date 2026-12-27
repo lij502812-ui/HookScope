@@ -20,3 +20,4 @@ gradle.properties
 *.jks
 *.keystore
 *.p12
+.workbuddy-ai/

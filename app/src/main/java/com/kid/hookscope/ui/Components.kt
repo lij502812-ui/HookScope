@@ -17,7 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -229,13 +232,11 @@ fun VerticalGap(height: Dp) {
 }
 
 /**
- * 滚动联动控制器：收起程度跟手指位移「成比例」变化，无动画、无协程、零延迟。
+ * 滚动联动控制器：纯跟手，手指拖动多少就收起多少，松手停在当前位置，
+ * 不做任何自动展开/收束吸附。进度模型：0 = 展开，1 = 收起。
  *
  * 驱动方式：由 [nestedScrollConnection] 直接把手指拖动位移交给 [onScroll]，
- * 不再从列表滚动后的状态反推——那样会因收起改变列表高度、进而改变滚动状态而形成
- * 正反馈（症状：收一半突然全部收起 / 收完立刻弹出）。
- *
- * 进度模型：0 = 展开，1 = 收起；向下拖 TRAVEL_PX 像素收满，向上拖退回，可停在任意中间值。
+ * 不从列表滚动后的状态反推，避免布局高度变化导致正反馈。
  */
 @Stable
 class ScrollCollapseController internal constructor() {
@@ -255,7 +256,7 @@ class ScrollCollapseController internal constructor() {
     }
 
     /**
-     * 按滚动位移推进收起进度。
+     * 按滚动位移推进收起进度，松手后保持不变。
      * @param deltaPx 向下滚（内容前移）为正值，向上滚为负值。
      */
     fun onScroll(deltaPx: Float) {
@@ -263,29 +264,28 @@ class ScrollCollapseController internal constructor() {
         progress.value = (progress.value + deltaPx / TRAVEL_PX).coerceIn(0f, 1f)
     }
 }
+
 /**
  * 持有跨路由/跨 tab 存活的滚动联动控制器。
  */
 @Composable
-fun rememberScrollCollapseController(): ScrollCollapseController {
-    return remember { ScrollCollapseController() }
-}
+fun rememberScrollCollapseController(): ScrollCollapseController = remember { ScrollCollapseController() }
 
 /**
- * 把控制器接到列表的嵌套滚动上：只按「手指拖动的原始位移」推进进度。
- * [onPreScroll] 在列表消费滚动之前拿到 available，不消费任何位移（返回 Offset.Zero），
- * 因此列表照常滚动，同时收起进度严格跟手，且不受布局高度变化影响。
+ * 把控制器接到列表的嵌套滚动上：按「列表实际滚动量」推进进度，而不是手指位移。
+ * [onPostScroll] 在列表消费滚动之后拿到 consumed，包含手指拖动与松手后的惯性 fling，
+ * 所以猛地一滑列表冲多远，收起就同步走多远，不会出现列表滚很下面却还没收完的脱节。
+ * 不消费任何位移（返回 Offset.Zero），列表照常滚动；收起进度也不受布局高度变化反推。
  */
 fun ScrollCollapseController.nestedScrollConnection(): NestedScrollConnection =
     object : NestedScrollConnection {
-        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-            // 只处理手指拖动；fling 惯性不驱动，避免松手后自己继续收/展
-            // UserInput（手指拖动）和 SideEffect（松手后的惯性滚动）都要驱动，
-            // 两者都是列表实际滚动的位移，按位移比例推进不会突跳。
-            // available.y < 0 = 内容向上前移 → 收起 → 传正值。
-            if (source == NestedScrollSource.UserInput || source == NestedScrollSource.SideEffect) {
-                onScroll(-available.y)
-            }
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset {
+            // consumed.y < 0 = 列表内容向上前移（向下浏览）→ 收起 → 传正值。
+            if (consumed.y != 0f) onScroll(-consumed.y)
             return Offset.Zero
         }
     }
@@ -294,28 +294,23 @@ fun ScrollCollapseController.nestedScrollConnection(): NestedScrollConnection =
 private const val TRAVEL_PX = 650f
 
 /**
- * 内容区顶部 inset（状态栏 + 顶栏高度）。展开时把内容往下推，搜索框/列表从顶栏下面开始，
- * 不会和顶栏重合；收起时 inset 跟着顶栏上滑同步归零，内容可以一直滑到状态栏下方。
- * 每帧只重新测量这一层（读 Animatable 的 FrameClock 状态），不会触发内容子树重组。
+ * 内容区顶部 inset：状态栏 + 常驻标题栏 + 常驻只读提示条。
+ * 只读提示条不再随滚动收起，因此这里始终留出固定高度。
  */
-// 只读提示条在顶栏内部、TopAppBar 下方，展开时给内容让出这段高度
 private val ReadOnlyBannerHeight = 54.dp
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun CollapsibleTopInset(collapse: ScrollCollapseController, content: @Composable () -> Unit) {
+fun TopContentInset(content: @Composable () -> Unit) {
     val density = LocalDensity.current
     val statusBarPx = WindowInsets.statusBars.getTop(density).toFloat()
-    // 状态栏 + 标题栏（HookScope 标志）常驻，不随滚动收起；只有下面的只读提示条随滚动收起
     val fixedPx = statusBarPx + with(density) { TopAppBarDefaults.TopAppBarExpandedHeight.toPx() }
     val bannerPx = with(density) { ReadOnlyBannerHeight.toPx() }
-    // 在 measure 阶段读 collapse.fraction（Animatable 的 FrameClock 状态）：
-    // 只触发这一层重新测量/摆放，不重组内容子树（否则每一帧都会重组 LazyColumn，卡顿、不跟手）
     Box(
         modifier = Modifier
             .fillMaxSize()
             .layout { measurable, constraints ->
-                val padPx = (fixedPx + bannerPx * collapse.fraction).coerceAtLeast(0f).toInt()
+                val padPx = (fixedPx + bannerPx).coerceAtLeast(0f).toInt()
                 val placeable = measurable.measure(
                     constraints.copy(
                         minHeight = 0,
@@ -330,11 +325,8 @@ fun CollapsibleTopInset(collapse: ScrollCollapseController, content: @Composable
 }
 
 /**
- * 可随列表下滑收起、上滑展开的顶部内容容器（搜索框 / 筛选条等）。
- * 收起时把内容高度压缩到 0（同时淡出），展开时恢复。
- *
- * 布局读取的是 controller.fraction（Animatable 的 FrameClock 状态），
- * 动画帧里只重新布局/重绘，不触发重组。
+ * 可随列表下滑收起、上滑展开的筛选标签行容器。
+ * 收起时 4 个标签整体上移并淡出，同时高度平滑回收让列表顶上来；搜索框不在这里，保持常驻。
  */
 @Composable
 fun CollapsibleHeader(
@@ -350,8 +342,6 @@ fun CollapsibleHeader(
                 val placeable = measurable.measure(constraints.copy(minHeight = 0))
                 val visibleHeight = (placeable.height * collapse.fraction).toInt()
                 layout(placeable.width, visibleHeight) {
-                    // 顶部固定、底部裁掉：搜索框在上不会被下方的筛选条盖住，
-                    // 收起时整个搜索/筛选区从底部向上压缩消失。
                     placeable.place(0, 0)
                 }
             },
@@ -359,9 +349,38 @@ fun CollapsibleHeader(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { alpha = collapse.fraction },
+                .graphicsLayer {
+                    // fraction 1→0：整行标签向上平移并淡出（往上淡出），顶部先隐入搜索栏后方
+                    val f = collapse.fraction
+                    translationY = (f - 1f) * size.height
+                    alpha = f * f
+                },
         ) {
             content()
         }
     }
 }
+
+/**
+ * 在列表顶部叠加一层从背景色（浅色主题下近白）到透明的柔和渐变，
+ * 让顶部筛选标签行与列表卡片之间的边界过渡更缓和，滚动时内容不会生硬地贴着 tab 出现。
+ */
+fun Modifier.listTopFade(color: Color, height: Dp = 28.dp): Modifier =
+    this.drawWithContent {
+        drawContent()
+        val h = height.toPx().coerceAtMost(size.height)
+        if (h <= 0f) return@drawWithContent
+        drawRect(
+            brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to color,
+                    0.35f to color.copy(alpha = 0.82f),
+                    0.70f to color.copy(alpha = 0.30f),
+                    1.00f to Color.Transparent,
+                ),
+                startY = 0f,
+                endY = h,
+            ),
+            size = Size(size.width, h),
+        )
+    }

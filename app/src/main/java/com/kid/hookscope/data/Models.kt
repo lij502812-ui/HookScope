@@ -27,6 +27,8 @@ data class ModuleInfo(
     val pkg: String,
     val label: String,
     val versionName: String?,
+    /** 模块自身的 versionCode（部分特殊渠道如 NoActive Pro 的 versionName 仅为 "Pro"，真实序号在这里） */
+    val versionCode: Long = 0L,
     val installed: Boolean,
     val enabledUsers: Set<Int>,
     val disabledUsers: Set<Int>,
@@ -42,6 +44,13 @@ data class ModuleInfo(
     val apkExists: Boolean? = null,
 ) {
     val isEnabled: Boolean get() = enabledUsers.isNotEmpty()
+    /** 界面展示用的本地版本：versionName 无数字（如 "Pro"）时附带 versionCode，便于理解版本新旧 */
+    val versionDisplay: String
+        get() = when {
+            versionName.isNullOrBlank() -> "未知"
+            versionName.none { it.isDigit() } && versionCode > 0L -> "$versionName ($versionCode)"
+            else -> versionName
+        }
     val hasGlobalScope: Boolean get() = scopes.any { PseudoApps.isPseudo(it.appPkg) }
     val actualPkgs: List<String> get() = scopes.map { it.appPkg }.distinct()
 
